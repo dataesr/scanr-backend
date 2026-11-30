@@ -328,7 +328,8 @@ def flatten_sections(sections: dict) -> dict:
 def format_location(raw: dict) -> dict:
     commune = raw.get('communeStructure') or ''
     # code postal français (5 chiffres) ; sinon la ligne reste dans `city`, et `raw` garde l'original
-    m = re.match(r'^(?:(\d{5})\s+)?(.*?)\s*(?:-\s*([^-]+))?$', commune)
+    # « LONDRES - Royaume-Uni » : le pays suit un tiret entouré d'espaces (« Saint-Denis » n'en a pas)
+    m = re.match(r'^(?:(\d{5})\s+)?(.*?)(?:\s+-\s+(.+))?$', commune.strip())
     return {
         'name': raw.get('libelleStructure'),
         'complement': raw.get('complementAdresseStructure'),

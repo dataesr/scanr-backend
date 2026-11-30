@@ -5,13 +5,17 @@ Il ne s'agit pas d'un rapprochement avec une base RNeST existante, mais d'un jeu
 données de départ, aux noms de champs du modèle RNeST (structure_libelle, localisation,
 rattachement, referent, responsabilite).
 
-Aucune valeur n'est choisie : pour chaque champ, toutes les valeurs distinctes données
-par les sources, chacune avec la liste des sources qui la donnent :
-    "libelle_long_fr": [{"valeur": "...", "sources": ["cnrs", "ror"]},
-                        {"valeur": "...", "sources": ["rnsr"]}]
-Les valeurs sont comparées telles quelles (espaces de bord retirés), sans normalisation,
-sauf le pays (ramené au code ISO 3166 alpha-2) et le code d'unité (« UMR 6164 »).
-Les valeurs sont triées par nombre de sources, puis dans l'ordre rnsr, cnrs, ror.
+Pour chaque champ : les valeurs normalisées (rnest_normalize), chacune avec les sources
+qui la donnent et les valeurs brutes qu'elle regroupe ; un statut (accord, source_unique,
+variantes, conflit, non_comparable) ; la valeur retenue, sauf en cas de conflit :
+    "libelle_long_fr": {
+        "valeur": "Institut de recherche en droit privé",
+        "statut": "accord",
+        "valeurs": [{"valeur": "Institut de recherche en droit privé", "sources": ["rnsr", "ror"],
+                     "brut": [{"valeur": "INSTITUT DE RECHERCHE EN DROIT PRIVE", "sources": ["rnsr"]},
+                              {"valeur": "Institut de recherche en droit privé", "sources": ["ror"]}]}]}
+Les valeurs sont triées par nombre de sources, puis dans l'ordre rnsr, cnrs, ror. Seuls les
+conflits sont signalés dans a_verifier (conflit_<champ>).
 
 Les liens et les clusters viennent de diagnostic_rnsr :
 - un cluster conflit_multi_rnsr est éclaté en une structure par RNSR actif ; les fiches
@@ -32,11 +36,13 @@ import argparse
 import gzip
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from typing import Optional
 
 from project.server.main.logger import get_logger
 from project.server.main import diagnostic_rnsr as diag
+from project.server.main import rnest_normalize as norm
 
 logger = get_logger(__name__)
 
@@ -211,8 +217,6 @@ def to_rnest_structure(entry: dict, c: dict, sources: dict, cnrs_key: Optional[s
     champs = {}
     for field, name in FIELDS.items():
         per_source = {src: v for src, v in entry['champs'].get(field, {}).items() if src in diag.SOURCES_ORDER}
-        if field == 'pays':
-            per_source = {src: [to_iso2(x) or x for x in v] for src, v in per_source.items()}
         if field == 'gps':
             per_source = {src: [dict(zip(('latitude', 'longitude'), map(float, x.split(',')))) for x in v]
                           for src, v in per_source.items()}
@@ -255,8 +259,6 @@ def to_rnest_structure(entry: dict, c: dict, sources: dict, cnrs_key: Optional[s
         flags.append('rnsr_ferme')
     if any(r['sources'] == ['ror'] for r in rattachements):
         flags.append('rattachement_ror_seul')
-    if any(len(v) > 1 for k, v in champs.items() if k in ('libelle_long_fr', 'acronyme', 'code_unite')):
-        flags.append('valeurs_multiples')
 
     return {
         'cle': entry['structure_key'],
@@ -314,6 +316,26 @@ def to_rnest_etablissement(key: str, sources: dict, esr: dict, cnrs_labels: dict
             'libelles_cnrs': sorted(cnrs_labels.get(key, [])), 'a_verifier': ['sans_paysage']}
 
 
+DIAG_RAW_FLAGS = re.compile(r'^(libelle_long_fr|acronyme|code_unite|site_web|localite)_(different|partial)$')
+# champs dont un conflit est signalé dans a_verifier
+CONFLICT_FIELDS = ['libelle_long_fr', 'acronyme', 'code_unite', 'site_web', 'adresse', 'code_postal',
+                   'localite', 'pays', 'gps', 'referent']
+
+
+def raw_count(champ: dict) -> int:
+    return len({json.dumps(b['valeur'], sort_keys=True, ensure_ascii=False) for v in champ['valeurs'] for b in v['brut']})
+
+
+def normalize_structures(structures: list, sources: dict) -> None:
+    base = {'vocab': norm.build_vocabulary([st['champs'] for st in structures]),
+            'geo': norm.build_geo(sources.get('geo_ref'))}
+    for st in structures:
+        st['champs'] = norm.normalize_champs(st['champs'], base)
+        flags = {f for f in st['a_verifier'] if not DIAG_RAW_FLAGS.match(f)}
+        flags |= {f'conflit_{name}' for name in CONFLICT_FIELDS if st['champs'][name]['statut'] == 'conflit'}
+        st['a_verifier'] = sorted(flags)
+
+
 def write_gz_jsonl(data: list, path: str) -> None:
     with gzip.open(path, 'wt', encoding='utf-8') as f:
         for elt in data:
@@ -347,6 +369,10 @@ def build_rnest_init(clusters: list, sources: dict, esr: dict, paysage_ror_index
             if any(counts[x] > 1 for x in st['identifiants'][kind]):
                 st['a_verifier'] = sorted(set(st['a_verifier']) | {f'{kind}_partage'})
 
+    # normalisation des champs ; les écarts bruts du diagnostic (<champ>_different / _partial)
+    # sont remplacés par les conflits qui restent après normalisation
+    normalize_structures(structures, sources)
+
     # établissements cités
     cnrs_labels = defaultdict(set)
     for cu in sources['cnrs'].values():
@@ -354,7 +380,7 @@ def build_rnest_init(clusters: list, sources: dict, esr: dict, paysage_ror_index
             if t['id']:
                 cnrs_labels[t['id']].add(t['label'])
     etab_keys = sorted({r['etablissement'] for st in structures for r in st['rattachements']}
-                       | {v['valeur'] for st in structures for v in st['champs']['referent']})
+                       | {b['valeur'] for st in structures for v in st['champs']['referent']['valeurs'] for b in v['brut']})
     etablissements = [to_rnest_etablissement(k, sources, esr, cnrs_labels) for k in etab_keys]
     nb_structures = Counter(r['etablissement'] for st in structures for r in st['rattachements'])
     for e in etablissements:
@@ -368,7 +394,8 @@ def build_rnest_init(clusters: list, sources: dict, esr: dict, paysage_ror_index
     rapport = {
         'date': diag.TODAY,
         'regles': {
-            'comparaison': 'valeurs exactes ; pays en ISO alpha-2, code d\'unité normalisé',
+            'comparaison': 'valeurs normalisées par champ (rnest_normalize) ; conflit : deux sources sans '
+                           'aucune valeur compatible',
             'niveaux_rnsr_non_repris': sorted(EXCLUDED_RNSR_LEVELS),
         },
         'structures': len(structures),
@@ -377,11 +404,16 @@ def build_rnest_init(clusters: list, sources: dict, esr: dict, paysage_ror_index
         'a_verifier': dict(Counter(f for st in structures for f in st['a_verifier'])),
         'champs': {
             name: {
-                'renseigne': sum(1 for st in structures if st['champs'][name]),
-                'plusieurs_valeurs': sum(1 for st in structures if len(st['champs'][name]) > 1),
-                'nb_valeurs': dict(sorted(Counter(len(st['champs'][name]) for st in structures).items())),
+                'renseigne': sum(1 for st in structures if st['champs'][name]['valeurs']),
+                'plusieurs_valeurs_brutes': sum(1 for st in structures if raw_count(st['champs'][name]) > 1),
+                'plusieurs_valeurs_normalisees': sum(1 for st in structures if len(st['champs'][name]['valeurs']) > 1),
+                'statuts': dict(Counter(st['champs'][name]['statut'] for st in structures
+                                        if st['champs'][name]['statut'])),
+                'corrections': sum(len(v.get('corrections', [])) for st in structures
+                                   for v in st['champs'][name]['valeurs']),
             } for name in champ_names
         },
+        'structures_avec_conflit': sum(1 for st in structures if any(f.startswith('conflit_') for f in st['a_verifier'])),
         'responsables': {
             'structures_avec': sum(1 for st in structures if st['responsables']),
             'personnes_par_sources': dict(Counter('+'.join(p['sources']) for st in structures for p in st['responsables'])),

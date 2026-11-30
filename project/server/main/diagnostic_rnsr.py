@@ -190,7 +190,8 @@ def load_geo_ref() -> Optional[dict]:
             if code.startswith(prefix) and len(code) == 5 and code != plm:
                 code = plm
         lat, lon = (row['geolocalisation'].split(',') + [''])[0:2] if row['geolocalisation'] else ('', '')
-        return {'com': code, 'uu': row['uucr_id'] if row['uucr_id'].startswith('UU') else None,
+        nom = current[code]['com_nom'] if code in current else row['com_nom']
+        return {'com': code, 'nom': nom, 'uu': row['uucr_id'] if row['uucr_id'].startswith('UU') else None,
                 'dep': row['dep_code'], 'lat': float(lat) if lat else None, 'lon': float(lon) if lon.strip() else None}
 
     index = defaultdict(dict)
@@ -498,6 +499,10 @@ def cnrs_to_pivot(elt: dict) -> dict:
     """Fiche de l'annuaire CNRS (cnrs_annuaire.py). Les tutelles sont résolues plus tard."""
     code = elt['code'].strip().upper()
     location = elt.get('main_location') or {}
+    if isinstance(location.get('raw'), dict):
+        # re-découpage de la commune (le pays des scrapings antérieurs pouvait être tronqué : « Uni »)
+        from project.server.main.cnrs_annuaire import format_location
+        location = format_location(location['raw'])
     rnsr = elt.get('rnsr').strip().upper() if isinstance(elt.get('rnsr'), str) and elt['rnsr'].strip() else None
     tutelles = [{'id': None, 'label': t, 'type': 'main'} for t in elt.get('tutelles_main') or []]
     tutelles += [{'id': None, 'label': t, 'type': 'secondary'} for t in elt.get('tutelles_secondary') or []]
@@ -555,7 +560,7 @@ def load_sources() -> dict:
     idref = load_idref_links()
     logger.debug(f'{len(rnsr)} RNSR, {len(ror)} ROR, {len(cnrs)} CNRS, {len(paysage)} paysage, '
                  f'idref={"indisponible" if idref is None else len(idref)}')
-    return {'rnsr': rnsr, 'ror': ror, 'paysage': paysage, 'cnrs': cnrs, 'idref': idref}
+    return {'rnsr': rnsr, 'ror': ror, 'paysage': paysage, 'cnrs': cnrs, 'idref': idref, 'geo_ref': geo_ref}
 
 
 def resolve_cnrs_tutelles(cnrs: dict, rnsr: dict, paysage: dict) -> list:
