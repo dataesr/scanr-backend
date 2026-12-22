@@ -487,6 +487,14 @@ def get_super_orga(): # EPE
                     super_parents_children[r['resourceId']].append({'id': child_id, 'displayName': r['relatedObject']['displayName']})
     return super_parents_dict, super_parents_children
 
+def get_kind(e):
+    sector = e.get('legalcategory').get('sector')
+    # some companies have no legal category in paysage: a missing sector does not make them public
+    if not sector and e.get('category', {}).get('usualNameFr') in ['Entreprise', 'Start-Up']:
+        sector = 'privé'
+    # always set a kind: structures without kind are left out of co_institutions (projects.py)
+    return ['Secteur privé'] if sector == 'privé' else ['Secteur public']
+
 def format_paysage(paysage_ids, sirens, ror_map):
     logger.debug('formatting paysage data')
     super_parents_dict, super_parents_children = get_super_orga()
@@ -594,10 +602,7 @@ def format_paysage(paysage_ids, sirens, ror_map):
             new_elt['acronym']['fr'] = currentname['acronymFr']
             new_elt['acronym']['default'] = currentname['acronymFr']
         # kind
-        if e.get('legalcategory').get('sector') == 'privé':
-            new_elt['kind'] = ['Secteur privé'] 
-        else:
-            new_elt['kind'] = ['Secteur public'] 
+        new_elt['kind'] = get_kind(e)
         # level
         if e.get('legalcategory').get('longNameFr'):
             new_elt['level'] = e.get('legalcategory').get('longNameFr')
